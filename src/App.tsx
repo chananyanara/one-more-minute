@@ -414,6 +414,69 @@ useEffect(() => {
   const [breakDone, setBreakDone] = useState(false);
   const [localDate, setLocalDate] = useState(() => new Date());
 
+  const [aiMessage, setAiMessage] = useState(
+    "จังหวะกำลังดีเลย! นั่งสบาย ๆ และกะพริบตาบ่อย ๆ นะ"
+  );
+  const [aiLoading, setAiLoading] = useState(false);
+  const aiRequestId = useRef(0);
+
+  // เชื่อมต่อ AI มินต์ผ่าน Supabase Edge Function
+  const askMint = async (
+    event: string,
+    activity?: Activity
+  ) => {
+    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+    const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+    if (!supabaseUrl || !supabaseKey) {
+      console.error("ไม่พบ Supabase Environment Variables");
+      return;
+    }
+
+    const requestId = ++aiRequestId.current;
+    setAiLoading(true);
+
+    try {
+      const response = await fetch(
+        `${supabaseUrl}/functions/v1/super-service`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": supabaseKey,
+            "Authorization": `Bearer ${supabaseKey}`,
+          },
+          body: JSON.stringify({
+            workMinutes: Math.floor(workTime / 60),
+            energy: Math.round(energy),
+            fatigue: Math.round(fatigue),
+            event,
+            breakActivity: activity
+              ? activities[activity].name
+              : "ยังไม่ได้เลือก",
+            skippedBreaks: skips,
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error(`AI request failed: ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      if (requestId === aiRequestId.current && data.message) {
+        setAiMessage(data.message);
+      }
+    } catch (error) {
+      console.error("Mint AI Error:", error);
+    } finally {
+      if (requestId === aiRequestId.current) {
+        setAiLoading(false);
+      }
+    }
+  };
+
   const lastTick = useRef(Date.now());
 
   // โหมดเดโม 120 เท่า
@@ -451,12 +514,15 @@ useEffect(() => {
     return () => window.clearInterval(timer);
   }, [isWorking, screen, speed, breakDone]);
 
-  useEffect(() => {
-    if (screen === "work" && workTime >= nextReminder) {
-      if (sound) playCuteChime("break");
-      setScreen("reminder");
-    }
-  }, [workTime, nextReminder, screen, sound]);
+  
+useEffect(() => {
+  if (screen === "work" && workTime >= nextReminder) {
+    if (sound) playCuteChime("break");
+    void askMint("break_reminder");
+    setScreen("reminder");
+  }
+}, [workTime, nextReminder, screen, sound]);
+
 
   useEffect(() => {
     if (screen === "break" && breakRemaining <= 0 && !breakDone) {
@@ -505,6 +571,7 @@ useEffect(() => {
   };
 
   const skipBreak = () => {
+    void askMint("break_skipped");
     setSkips((value) => value + 1);
     setEnergy((value) => clamp(value - 8));
     setFatigue((value) => clamp(value + 14));
@@ -514,7 +581,7 @@ useEffect(() => {
     setScreen("work");
   };
 
-  const startBreak = (activity: Activity) => {
+  const startBreak = (activity: Activity) => {void askMint("break_activity_selected", activity);
     setSelected(activity);
     setBreakRemaining(300);
     setBreakDone(false);
@@ -522,7 +589,7 @@ useEffect(() => {
     setScreen("break");
   };
 
-  const finishBreak = () => {
+  const finishBreak = () => {void askMint("break_completed", selected);
     setBreaks((value) => value + 1);
     setHistory((value) => [...value, selected]);
     setEnergy((value) => clamp(value + 20));
@@ -701,16 +768,15 @@ useEffect(() => {
                 <Cat mood={fatigue >= 60 ? "concerned" : "happy"} large />
               </div>
 
-              <div className="ai-quip">
-                <span>คำแนะนำจากมินต์</span>
-                <p>
-                  {fatigue >= 70
-                    ? "วันนี้ตั้งใจมากเลย ร่างกายกำลังขอเวลาพักสักนิดนะ"
-                    : fatigue >= 40
-                      ? "ทำมาได้ดีมาก ลองผ่อนหัวไหล่แล้วหายใจลึก ๆ นะ"
-                      : "จังหวะกำลังดีเลย! นั่งสบาย ๆ และกะพริบตาบ่อย ๆ นะ"}
-                </p>
-              </div>
+<div className="ai-quip">
+  <span>คำแนะนำจากมินต์</span>
+  <p>
+    {aiLoading
+      ? "มินต์กำลังคิดคำแนะนำให้คุณ..."
+      : aiMessage}
+  </p>
+</div>
+
 
               <StatusBar label="พลังงาน" value={energy} type="energy" />
               <StatusBar label="ความล้า" value={fatigue} type="fatigue" />
